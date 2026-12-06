@@ -1,0 +1,6 @@
+id=oplus-leaudio-unlock
+name=OPlus LE Audio Unlock
+version=v1.0
+versionCode=1
+author=AndroPlus
+description=ColorOS の LE Audio ホワイトリストを無効化し、非OPPO製 LE Audio イヤホン（MOONDROP Sparxie 等）を LC3 で使えるようにする
