@@ -59,6 +59,7 @@ set_perm "$DST" 0 0 0644 u:object_r:system_lib_file:s0
 set_perm "$MODPATH/bin/leatool.dex" 0 0 0644
 set_perm "$MODPATH/leatool.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
 
 ui_print "- Reboot, then pair the earbuds again (both LE entries)."
 ui_print "- Helper: sh $MODPATH/leatool.sh list"

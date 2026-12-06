@@ -29,6 +29,18 @@ ColorOS の Bluetooth スタック（`libbluetooth_jni.so`）は、OPPO 独自�
 - 純正: `3700bc9bb8aca6adca6b67ac2e5562bde6a3635f7a4f562ab0570934798ba658`
 - パッチ後: `51f4b02ddb21d2e6b93c9eb112c7a3fdb3029bb89d890ff76548e70704c701b6`
 
+### 起動時の処理（service.sh）
+
+一時 root などでモジュールのマウントが zygote の起動より遅れると、`/system/lib64` の差し替えが Bluetooth プロセスに届きません。root ツールが起動後にフレームワークを再起動する場合もあります。
+
+そこで `service.sh` が起動後最大10分間、次の処理を繰り返します。
+
+1. zygote のマウント名前空間にパッチ版ライブラリを直接バインドマウントする
+2. `com.android.bluetooth` が純正ライブラリで動いていれば再起動する
+3. パッチ版で30秒安定したら、`connect-all` で LE Audio イヤホンを接続する
+
+結果は `/data/adb/modules/oplus-leaudio-unlock/service.log` に記録されます。
+
 ## 使い方
 
 1. モジュールをインストールして再起動します。
@@ -42,7 +54,7 @@ sh /data/adb/modules/oplus-leaudio-unlock/leatool.sh connect-all
 
 ### leatool のコマンド
 
-system 権限（uid 1000）で動く補助ツールです。ソースは `tools/src/LeaTool.java` にあります。
+root（または system 権限 uid 1000）で `app_process` から動く補助ツールです。ソースは `tools/src/LeaTool.java` にあります。
 
 | コマンド | 内容 |
 | --- | --- |
@@ -55,7 +67,7 @@ system 権限（uid 1000）で動く補助ツールです。ソースは `tools/
 
 ## 既知の問題と対処
 
-- **自動で再接続しない**: ColorOS は Targeted Announcement を受けたときだけ LE Audio を自動接続しますが、Sparxie は General Announcement しか出しません。Bluetooth を入れ直したり再起動したりした後は、`connect-all` かアクションボタンで接続してください。
+- **自動で再接続しない**: ColorOS は Targeted Announcement を受けたときだけ LE Audio を自動接続しますが、Sparxie は General Announcement しか出しません。起動直後は `service.sh` が接続しますが、Bluetooth を入れ直した後やケースから出し直した後は、`connect-all` かアクションボタンで接続してください。
 - **Classic で接続されてしまう**: 左右のどちらかが Classic で接続中だと、イヤホンが LE 接続を受け付けないことがあります。その場合は `classic-off <MAC>` を実行します。Sparxie は Classic と LE で別アドレスを使い、片方のアドレスは Classic と共用です。
 - **BASS を有効にすると Bluetooth が落ちる**: ホワイトリスト外の機器で `OplusBassClientService` が null になり、`com.android.bluetooth` がクラッシュします。`connect` は BASS を必ず禁止にしてから接続します。
 - **左右が別グループになる**: CSIS の登録順によっては、同じ SIRK なのに左右が別グループとして保存され、片耳しか鳴りません。`/data/misc/bluedroid/bt_config.conf` で、2台目の `DeviceGroupBin` と `CsisSetInfoBin` の3バイト目（グループ ID）を1台目に揃えてください。編集するときは Bluetooth をオフにし、`com.android.bluetooth` を `kill -STOP` してから行い、その後プロセスを kill して再起動させます。
@@ -66,4 +78,4 @@ system 権限（uid 1000）で動く補助ツールです。ソースは `tools/
 bash tools/build.sh        # bin/leatool.dex を再生成
 ```
 
-インストール用の zip は、リポジトリ直下のファイル（`META-INF`、`module.prop`、`customize.sh`、`action.sh`、`leatool.sh`、`bin/`）をまとめて作成します。
+インストール用の zip は、リポジトリ直下のファイル（`META-INF`、`module.prop`、`customize.sh`、`service.sh`、`action.sh`、`leatool.sh`、`bin/`）をまとめて作成します。
