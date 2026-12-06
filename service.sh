@@ -58,8 +58,7 @@ for i in $(seq 1 120); do
   fi
   if [ "$STABLE" -ge 6 ]; then
     log "bluetooth pid $BT runs the patched library"
-    HW_VOLUME=$(cat "$MODDIR/hw_volume" 2>/dev/null)
-    log "$(sh "$MODDIR/leatool.sh" connect-all $HW_VOLUME 2>&1 | tr '\n' ' ')"
+    log "$(sh "$MODDIR/leatool.sh" connect-all 2>&1 | tr '\n' ' ')"
     exit 0
   fi
 done

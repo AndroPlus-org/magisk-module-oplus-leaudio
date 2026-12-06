@@ -3,7 +3,6 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
-import android.media.AudioManager;
 import android.os.Looper;
 import android.os.ParcelUuid;
 
@@ -17,23 +16,21 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Small privileged helper for LE Audio on ColorOS. Run as system uid via app_process:
+ * Small privileged helper for LE Audio on ColorOS. Run as root or the system uid via app_process:
  *
  * <pre>
- *   su 1000 -c "CLASSPATH=leatool.dex app_process /system/bin LeaTool &lt;command&gt;"
+ *   CLASSPATH=leatool.dex app_process /system/bin LeaTool &lt;command&gt;
  * </pre>
  *
  * Commands:
  * <ul>
  *   <li>{@code list} — bonded devices, LE Audio UUID, profile policies and states</li>
- *   <li>{@code connect <MAC> [hwVolume]} — allow LE Audio/CSIP, forbid BASS, connect LE Audio,
- *       then optionally set the earbud volume (see {@code hw-volume})</li>
- *   <li>{@code connect-all [hwVolume]} — the same for every bonded device whose LE Audio policy is allowed</li>
- *   <li>{@code hw-volume <0-255> <MAC>...} — set the earbud's own volume over VCP, then disable VCP</li>
- *   <li>{@code vcp-volume <MAC> <0-255>} — raw VCP setDeviceVolume (VCP must be connected)</li>
+ *   <li>{@code connect <MAC>} — allow LE Audio/CSIP/VCP, forbid BASS, then connect LE Audio</li>
+ *   <li>{@code connect-all} — the same for every bonded device whose LE Audio policy is allowed</li>
  *   <li>{@code classic-off <MAC>} — forbid A2DP/HFP so the earbud accepts the LE link</li>
  *   <li>{@code classic-on <MAC>} — allow A2DP/HFP again</li>
  *   <li>{@code policy <MAC> <profileId> <value>} — raw setConnectionPolicy</li>
+ *   <li>{@code vcp-volume <MAC> <0-255> [group]} — raw VCP setDeviceVolume (VCP must be connected)</li>
  * </ul>
  */
 public class LeaTool {
@@ -99,22 +96,11 @@ public class LeaTool {
             case "list":
                 list();
                 return 0;
-            case "connect": {
+            case "connect":
                 requireArgs(args, 2);
-                BluetoothDevice dev = device(args[1]);
-                boolean ok = connect(dev);
-                int vol = args.length > 2 ? parseVolume(args[2]) : -1;
-                if (ok && vol >= 0) applyHwVolume(List.of(dev), vol);
-                return ok ? 0 : 1;
-            }
+                return connect(device(args[1])) ? 0 : 1;
             case "connect-all":
-                return connectAll(args.length > 1 ? parseVolume(args[1]) : -1);
-            case "hw-volume": {
-                requireArgs(args, 3);
-                List<BluetoothDevice> devs = new ArrayList<>();
-                for (int i = 2; i < args.length; i++) devs.add(device(args[i]));
-                return applyHwVolume(devs, parseVolume(args[1])) ? 0 : 1;
-            }
+                return connectAll();
             case "classic-off":
                 requireArgs(args, 2);
                 setPolicy(device(args[1]), A2DP, POLICY_FORBIDDEN);
@@ -131,20 +117,11 @@ public class LeaTool {
                         Integer.parseInt(args[3])) ? 0 : 1;
             case "vcp-volume":
                 requireArgs(args, 3);
-                return setVcpVolume(device(args[1]), Integer.parseInt(args[2])) ? 0 : 1;
+                return setVcpVolume(device(args[1]), Integer.parseInt(args[2]),
+                        args.length > 3 && "group".equals(args[3])) ? 0 : 1;
             default:
                 System.err.println("unknown command: " + cmd);
                 return 2;
-        }
-    }
-
-    /** Returns 0-255, or -1 for "off"/empty/invalid. */
-    private static int parseVolume(String s) {
-        try {
-            int v = Integer.parseInt(s.trim());
-            return v < 0 ? -1 : Math.min(255, v);
-        } catch (NumberFormatException e) {
-            return -1;
         }
     }
 
@@ -191,6 +168,8 @@ public class LeaTool {
         // ColorOS crashes com.android.bluetooth when BASS connects to a non-whitelisted device.
         setPolicy(dev, LE_AUDIO_BROADCAST_ASSISTANT, POLICY_FORBIDDEN);
         setPolicy(dev, CSIP_SET_COORDINATOR, POLICY_ALLOWED);
+        // LE Audio media volume is absolute: the phone changes loudness only through VCP.
+        setPolicy(dev, VOLUME_CONTROL, POLICY_ALLOWED);
         setPolicy(dev, LE_AUDIO, POLICY_ALLOWED);
         BluetoothProfile le = proxy(LE_AUDIO);
         if (le == null) return false;
@@ -214,7 +193,7 @@ public class LeaTool {
         return false;
     }
 
-    private static int connectAll(int hwVolume) throws Exception {
+    private static int connectAll() throws Exception {
         BluetoothProfile le = proxy(LE_AUDIO);
         if (le == null) return 1;
         List<BluetoothDevice> targets = new ArrayList<>();
@@ -226,63 +205,11 @@ public class LeaTool {
             return 1;
         }
         boolean any = false;
-        List<BluetoothDevice> connected = new ArrayList<>();
-        for (BluetoothDevice dev : targets) {
-            if (connect(dev)) {
-                any = true;
-                connected.add(dev);
-            }
-        }
-        if (hwVolume >= 0 && !connected.isEmpty()) applyHwVolume(connected, hwVolume);
+        for (BluetoothDevice dev : targets) any |= connect(dev);
         return any ? 0 : 1;
     }
 
-    /**
-     * Some earbuds (e.g. MOONDROP Sparxie) do not notify Volume State when a VCP command does not
-     * change it, and the ColorOS stack then waits on that operation forever, so later volume
-     * changes never reach the earbuds. Set the earbud's own volume once, then disable VCP so the
-     * phone controls loudness with its software stream volume only.
-     */
-    private static boolean applyHwVolume(List<BluetoothDevice> devs, int volume) throws Exception {
-        if (volume < 0) return true;
-        BluetoothProfile vc = proxy(VOLUME_CONTROL);
-        if (vc == null) return false;
-        // On connect the stack pushes the current media volume to the earbuds over VCP. Move the
-        // media volume to the step matching the target first, so the earbuds never get a loud
-        // value, then restore it once VCP is disabled again.
-        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        int prevIndex = -1;
-        if (am != null) {
-            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            prevIndex = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int index = Math.max(1, Math.round(volume * max / 255f));
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
-            System.out.println("media volume " + prevIndex + " -> " + index + " (max " + max + ")");
-        }
-        for (BluetoothDevice dev : devs) setPolicy(dev, VOLUME_CONTROL, POLICY_ALLOWED);
-        for (int i = 0; i < 20; i++) {
-            boolean all = true;
-            for (BluetoothDevice dev : devs) {
-                all &= vc.getConnectionState(dev) == BluetoothProfile.STATE_CONNECTED;
-            }
-            if (all) break;
-            Thread.sleep(1000);
-        }
-        // Let the stack finish its own initial volume sync, then set the exact value.
-        Thread.sleep(1500);
-        boolean ok = true;
-        for (BluetoothDevice dev : devs) ok &= setVcpVolume(dev, volume);
-        Thread.sleep(2500);
-        for (BluetoothDevice dev : devs) setPolicy(dev, VOLUME_CONTROL, POLICY_FORBIDDEN);
-        if (am != null && prevIndex >= 0) {
-            Thread.sleep(1000);
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, prevIndex, 0);
-            System.out.println("media volume restored to " + prevIndex);
-        }
-        return ok;
-    }
-
-    private static boolean setVcpVolume(BluetoothDevice dev, int volume) throws Exception {
+    private static boolean setVcpVolume(BluetoothDevice dev, int volume, boolean group) throws Exception {
         BluetoothProfile vc = proxy(VOLUME_CONTROL);
         if (vc == null) return false;
         if (vc.getConnectionState(dev) != BluetoothProfile.STATE_CONNECTED) {
@@ -290,8 +217,8 @@ public class LeaTool {
             return false;
         }
         Method m = vc.getClass().getMethod("setDeviceVolume", BluetoothDevice.class, int.class, boolean.class);
-        m.invoke(vc, dev, Math.max(0, Math.min(255, volume)), false);
-        System.out.println(dev.getAddress() + ": VCP volume -> " + volume);
+        m.invoke(vc, dev, Math.max(0, Math.min(255, volume)), group);
+        System.out.println(dev.getAddress() + ": VCP volume -> " + volume + (group ? " (group)" : ""));
         return true;
     }
 
