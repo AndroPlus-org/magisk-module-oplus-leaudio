@@ -54,6 +54,10 @@ else
   abort "! Unsupported libbluetooth_jni.so. Offsets are build specific."
 fi
 
+# Keep the user's earbud volume setting across updates.
+OLD_HW=/data/adb/modules/oplus-leaudio-unlock/hw_volume
+[ -f "$OLD_HW" ] && cp -f "$OLD_HW" "$MODPATH/hw_volume"
+
 set_perm_recursive "$MODPATH/system" 0 0 0755 0644 u:object_r:system_lib_file:s0
 set_perm "$DST" 0 0 0644 u:object_r:system_lib_file:s0
 set_perm "$MODPATH/bin/leatool.dex" 0 0 0644

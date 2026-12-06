@@ -37,7 +37,7 @@ ColorOS の Bluetooth スタック（`libbluetooth_jni.so`）は、OPPO 独自�
 
 1. zygote のマウント名前空間にパッチ版ライブラリを直接バインドマウントする
 2. `com.android.bluetooth` が純正ライブラリで動いていれば再起動する
-3. パッチ版で30秒安定したら、`connect-all` で LE Audio イヤホンを接続する
+3. パッチ版で30秒安定したら、`connect-all` で LE Audio イヤホンを接続し、イヤホン側の音量を設定する
 
 結果は `/data/adb/modules/oplus-leaudio-unlock/service.log` に記録されます。
 
@@ -49,8 +49,16 @@ ColorOS の Bluetooth スタック（`libbluetooth_jni.so`）は、OPPO 独自�
 
 ```sh
 sh /data/adb/modules/oplus-leaudio-unlock/leatool.sh list
-sh /data/adb/modules/oplus-leaudio-unlock/leatool.sh connect-all
+sh /data/adb/modules/oplus-leaudio-unlock/leatool.sh connect-all 128
 ```
+
+### イヤホン側の音量（hw_volume）
+
+接続時に、イヤホン自体の音量を `hw_volume` の値（0〜255、既定は `128`）に設定し、その後 VCP（音量制御プロファイル）を無効にします。以後の音量調整はスマホ側のソフトウェア音量だけで行われます。
+
+- スマホの音量1でも大きすぎるときは値を下げ、最大で物足りないときは上げてください。
+- 値を変えるには `/data/adb/modules/oplus-leaudio-unlock/hw_volume` を書き換えて、アクションボタンを押します。モジュールを更新しても設定は引き継がれます。
+- `off` と書くとイヤホン側の音量には触れません（VCP の設定も変えません）。
 
 ### leatool のコマンド
 
@@ -59,8 +67,10 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 | コマンド | 内容 |
 | --- | --- |
 | `list` | 登録済み機器の LE Audio UUID、各プロファイルのポリシーと接続状態を表示 |
-| `connect <MAC>` | LE Audio / CSIP / VCP を許可し、BASS を禁止してから LE Audio で接続 |
-| `connect-all` | LE Audio が許可されている登録済み機器をすべて接続 |
+| `connect <MAC> [hwVolume]` | LE Audio / CSIP を許可し、BASS を禁止してから LE Audio で接続。`hwVolume` を指定するとイヤホン側の音量も設定 |
+| `connect-all [hwVolume]` | LE Audio が許可されている登録済み機器をすべて接続 |
+| `hw-volume <0-255> <MAC>...` | VCP を一時的に接続してイヤホン側の音量を設定し、VCP を無効に戻す |
+| `vcp-volume <MAC> <0-255>` | VCP の `setDeviceVolume` をそのまま呼ぶ（VCP 接続中のみ） |
 | `classic-off <MAC>` | A2DP / HFP を禁止（LE で接続させたいときに使う） |
 | `classic-on <MAC>` | A2DP / HFP を許可に戻す |
 | `policy <MAC> <profileId> <value>` | `setConnectionPolicy` をそのまま呼ぶ |
@@ -70,6 +80,7 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 - **自動で再接続しない**: ColorOS は Targeted Announcement を受けたときだけ LE Audio を自動接続しますが、Sparxie は General Announcement しか出しません。起動直後は `service.sh` が接続しますが、Bluetooth を入れ直した後やケースから出し直した後は、`connect-all` かアクションボタンで接続してください。
 - **Classic で接続されてしまう**: 左右のどちらかが Classic で接続中だと、イヤホンが LE 接続を受け付けないことがあります。その場合は `classic-off <MAC>` を実行します。Sparxie は Classic と LE で別アドレスを使い、片方のアドレスは Classic と共用です。
 - **BASS を有効にすると Bluetooth が落ちる**: ホワイトリスト外の機器で `OplusBassClientService` が null になり、`com.android.bluetooth` がクラッシュします。`connect` は BASS を必ず禁止にしてから接続します。
+- **音量を上げてもほとんど変わらない**: Sparxie は値が変わらない VCP 命令に Volume State 通知を返さず、ColorOS のスタックはその操作を永久に待ち続けます（ログに `OperationMonitorTimeoutFired` が繰り返し出る）。以後の音量変更がイヤホンに届かず、イヤホン側の音量が低いまま固定されます。モジュールはイヤホン側の音量を `hw_volume` に設定してから VCP を無効にすることで回避しています。
 - **左右が別グループになる**: CSIS の登録順によっては、同じ SIRK なのに左右が別グループとして保存され、片耳しか鳴りません。`/data/misc/bluedroid/bt_config.conf` で、2台目の `DeviceGroupBin` と `CsisSetInfoBin` の3バイト目（グループ ID）を1台目に揃えてください。編集するときは Bluetooth をオフにし、`com.android.bluetooth` を `kill -STOP` してから行い、その後プロセスを kill して再起動させます。
 
 ## ビルド
@@ -78,4 +89,4 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 bash tools/build.sh        # bin/leatool.dex を再生成
 ```
 
-インストール用の zip は、リポジトリ直下のファイル（`META-INF`、`module.prop`、`customize.sh`、`service.sh`、`action.sh`、`leatool.sh`、`bin/`）をまとめて作成します。
+インストール用の zip は、リポジトリ直下のファイル（`META-INF`、`module.prop`、`customize.sh`、`service.sh`、`action.sh`、`leatool.sh`、`hw_volume`、`bin/`）をまとめて作成します。
